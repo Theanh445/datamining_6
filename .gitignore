@@ -1,0 +1,17 @@
+# Bảo mật: Không bao giờ commit file key Service Account lên GitHub
+service_account.json
+service_account.json.json
+*.json.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.env
+
+# Logs & temp
+*.log
