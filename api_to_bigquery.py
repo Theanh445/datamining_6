@@ -9,7 +9,9 @@ import requests
 import pandas as pd
 from datetime import datetime, timezone
 from google.cloud import bigquery
+from google.api_core.exceptions import NotFound
 from google.oauth2 import service_account
+from etl_data_cleaning import clean_dataframe
 
 # Cấu hình UTF-8 cho console
 if hasattr(sys.stdout, 'reconfigure'):
@@ -32,18 +34,14 @@ def get_bigquery_client():
     if os.path.exists(KEY_PATH):
         credentials = service_account.Credentials.from_service_account_file(KEY_PATH)
         return bigquery.Client(credentials=credentials, project=PROJECT_ID)
-    else:
-        try:
-            return bigquery.Client(project=PROJECT_ID)
-        except Exception:
-            return None
+    return bigquery.Client(project=PROJECT_ID)
 
 def ensure_dataset_exists(client):
     """Tự động kiểm tra và tạo Dataset nếu chưa có"""
     dataset_ref = bigquery.DatasetReference(PROJECT_ID, DATASET_ID)
     try:
         client.get_dataset(dataset_ref)
-    except Exception:
+    except NotFound:
         print(f"-> Dataset '{DATASET_ID}' chưa tồn tại. Đang tự động tạo mới trên BigQuery...")
         dataset = bigquery.Dataset(dataset_ref)
         dataset.location = "US"  # Hoặc "asia-southeast1"
@@ -64,24 +62,35 @@ def fetch_api_and_load_batch(table_name="api_products_batch"):
     
     products_list = raw_data.get("products", [])
     print(f"-> Đã tải về {len(products_list)} bản ghi từ API.")
+    if not products_list:
+        raise ValueError("API không trả về sản phẩm để nạp.")
 
-    # Bước 2: Tiền xử lý & làm phẳng (Flattening) dữ liệu bằng Pandas
+    # Bước 2: Làm sạch và chuẩn hóa dữ liệu trước khi nạp
     df = pd.DataFrame(products_list)
-    
-    # Chọn và chuẩn hóa các trường cần thiết
     columns_to_keep = ['id', 'title', 'category', 'price', 'discountPercentage', 'rating', 'stock', 'brand']
-    available_cols = [c for c in columns_to_keep if c in df.columns]
-    df_clean = df[available_cols].copy()
-    
-    # Bổ sung timestamp để biết thời điểm dữ liệu được nạp vào DWH
+    required_columns = ("id", "title", "price")
+    missing_columns = sorted(set(required_columns).difference(df.columns))
+    if missing_columns:
+        raise ValueError(f"API thiếu các trường sản phẩm bắt buộc cho ETL: {missing_columns}")
+    for column in set(columns_to_keep).difference(df.columns):
+        df[column] = None
+    df_clean = clean_dataframe(
+        df[columns_to_keep],
+        table_name="api_products_batch",
+        required_columns=("id", "title", "price"),
+        key_columns=("id",),
+        numeric_rules={
+            "id": {"integer": True, "min": 1},
+            "price": {"min": 0},
+            "discountPercentage": {"min": 0, "max": 100},
+            "rating": {"min": 0, "max": 5},
+            "stock": {"integer": True, "min": 0},
+        },
+    )
     df_clean['ingested_at'] = datetime.now(timezone.utc)
 
     # Bước 3: Nạp vào BigQuery
     client = get_bigquery_client()
-    if not client:
-        print("[LƯU Ý] Chưa cấu hình service_account.json.")
-        return
-
     # Đảm bảo Dataset tồn tại
     ensure_dataset_exists(client)
 
@@ -106,25 +115,37 @@ def stream_api_data_directly(table_name="api_products_stream"):
     
     # Gọi API
     response = requests.get(API_URL, timeout=15)
+    response.raise_for_status()
     products_list = response.json().get("products", [])[:10] # Lấy thử 10 dòng
-    
+    if not products_list:
+        raise ValueError("API không trả về sản phẩm để stream.")
+
+    stream_frame = pd.DataFrame(products_list)
+    required_columns = ("id", "title", "category", "price", "rating")
+    missing_columns = sorted({"id", "title", "price"}.difference(stream_frame.columns))
+    if missing_columns:
+        raise ValueError(f"API thiếu các trường sản phẩm cần stream: {missing_columns}")
+    for column in set(required_columns).difference(stream_frame.columns):
+        stream_frame[column] = None
+    stream_frame = clean_dataframe(
+        stream_frame[list(required_columns)],
+        table_name="api_products_stream",
+        required_columns=("id", "title", "price"),
+        key_columns=("id",),
+        numeric_rules={
+            "id": {"integer": True, "min": 1},
+            "price": {"min": 0},
+            "rating": {"min": 0, "max": 5},
+        },
+    )
+
     # Chuẩn bị payload dạng dict có gắn thời gian
     now_str = datetime.now(timezone.utc).isoformat()
-    rows_to_insert = []
-    for item in products_list:
-        rows_to_insert.append({
-            "id": item.get("id"),
-            "title": item.get("title"),
-            "category": item.get("category"),
-            "price": float(item.get("price", 0.0)),
-            "rating": float(item.get("rating", 0.0)),
-            "ingested_at": now_str
-        })
+    rows_to_insert = stream_frame.astype(object).where(pd.notna(stream_frame), None).to_dict("records")
+    for row in rows_to_insert:
+        row["ingested_at"] = now_str
 
     client = get_bigquery_client()
-    if not client:
-        print(f"[LƯU Ý] Chưa cấu hình service_account.json.")
-        return
 
     ensure_dataset_exists(client)
 
@@ -133,7 +154,7 @@ def stream_api_data_directly(table_name="api_products_stream"):
     # Đối với Streaming, bảng cần tồn tại trước (nếu chưa có, tạo bảng với Schema cơ bản)
     try:
         client.get_table(table_id)
-    except Exception:
+    except NotFound:
         schema = [
             bigquery.SchemaField("id", "INTEGER", mode="REQUIRED"),
             bigquery.SchemaField("title", "STRING"),
