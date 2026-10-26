@@ -4,7 +4,10 @@ name: Automated DummyJSON to BigQuery ETL
 on:
   # Chạy tự động lúc 11:00 sáng giờ Việt Nam mỗi ngày (GitHub Actions dùng UTC)
   schedule:
-    - cron: '17 7 * * *'
+    - cron: '17 2 * * *'
+    - cron: '17 3 * * *'
+    - cron: '17 4 * * *'
+
 
   # Cho phép chạy thủ công trên GitHub
   workflow_dispatch:
