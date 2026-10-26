@@ -2,6 +2,7 @@
 service_account.json
 service_account.json.json
 *.json.json
+*.csv
 
 # Python
 __pycache__/
