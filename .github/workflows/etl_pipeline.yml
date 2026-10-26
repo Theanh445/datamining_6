@@ -5,6 +5,10 @@ on:
   # Chạy tự động lúc 07:00 sáng giờ Việt Nam mỗi ngày (GitHub Actions dùng UTC)
   schedule:
     - cron: '30 0 * * *'
+    - cron: '30 1 * * *'
+    - cron: '30 2 * * *'
+    - cron: '30 3 * * *'
+    - cron: '30 4 * * *'
 
   # Cho phép chạy thủ công trên GitHub
   workflow_dispatch:
